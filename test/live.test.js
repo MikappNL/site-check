@@ -63,6 +63,17 @@ test("a host that answers every address correctly passes", async () => {
 });
 
 describe("finds", () => {
+    test("a robots.txt that keeps search bots out", async () => {
+        /** @param {string} rules */
+        const robots = (rules) => ({ [`${SITE}/robots.txt`]: { type: "text/plain", body: `${rules}\nSitemap: ${SITE}/sitemap.xml\n` } });
+
+        const everything = await checkLive(config, { fetch: host({ ...goodRoutes, ...robots("User-agent: *\nDisallow: /") }) });
+        assert.match(lines(everything.report).join("\n"), /error \/robots\.txt tells every search engine to stay away from the whole site/);
+
+        const one = await checkLive(config, { fetch: host({ ...goodRoutes, ...robots("User-agent: *\nAllow: /\n\nUser-agent: PerplexityBot\nDisallow: /") }) });
+        assert.match(lines(one.report).join("\n"), /error \/robots\.txt blocks PerplexityBot/);
+    });
+
     test("a catch-all rewrite that shows the home page for any address", async () => {
         const { report } = await checkLive(config, { fetch: host(goodRoutes, () => pageAt("/")) });
         assert.match(lines(report).join("\n"), /error an unknown address answers 200 instead of 404/);

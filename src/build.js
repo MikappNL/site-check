@@ -3,7 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { isNoindex, linksWithRel, metaContent, readDocument } from "./html.js";
 import { Report } from "./report.js";
-import { blocksEverything, sitemapsIn } from "./robots.js";
+import { blockedSearchBots, blocksEverything, sitemapsIn } from "./robots.js";
 import { readSitemap } from "./sitemap.js";
 
 /**
@@ -57,6 +57,7 @@ export async function checkBuild(config) {
 
     for (const page of pages) checkPage(page, site, report);
     checkDuplicateTitles(pages, report);
+    checkStructuredData(pages, report);
     await checkManifests(site, report);
     await checkRobotsAndSitemap(site, report);
 
@@ -387,6 +388,92 @@ function checkDuplicateTitles(pages, report) {
 }
 
 /**
+ * Structured data that Google no longer shows, or holds against the site, on the pages it may show. It usually comes
+ * from one template, so it is one warning for all pages that have it.
+ * @param {Page[]} pages
+ * @param {Report} report
+ */
+function checkStructuredData(pages, report) {
+    /** @type {Map<string, string[]>} The message and the pages it applies to. */
+    const found = new Map();
+    for (const page of pages.filter((page) => page.indexable)) {
+        const messages = new Set();
+        for (const node of structuredData(page.document)) {
+            const types = typesOf(node);
+            if (types.includes("SearchAction")) {
+                messages.add("has a SearchAction (the sitelinks search box), which Google stopped showing in 2024; leave it out");
+            }
+            if (types.includes("FAQPage")) {
+                messages.add("has FAQPage markup, which Google stopped showing in May 2026; the questions on the page itself are enough");
+            }
+            if (types.includes("HowTo")) messages.add("has HowTo markup, which Google stopped showing in 2023; leave it out");
+            if (isRatingOfBusiness(node)) {
+                messages.add(
+                    "has review stars (AggregateRating or Review) for the business itself: Google shows no stars for reviews a business shows about itself and may treat them as spam; quote real reviews as text instead",
+                );
+            }
+        }
+        for (const message of messages) found.set(message, [...(found.get(message) ?? []), page.address]);
+    }
+    for (const [message, addresses] of found) report.warning(someOf(addresses), message);
+}
+
+/**
+ * Every object in a page's structured data, nested ones included: a SearchAction sits inside the WebSite. JSON-LD
+ * that does not parse is an error in checkPage, so it is skipped here.
+ * @param {Document} document
+ */
+function structuredData(document) {
+    /** @type {Record<string, unknown>[]} */
+    const nodes = [];
+    /** @param {unknown} value */
+    function visit(value) {
+        if (Array.isArray(value)) value.forEach(visit);
+        else if (typeof value === "object" && value !== null) {
+            nodes.push(/** @type {Record<string, unknown>} */ (value));
+            Object.values(value).forEach(visit);
+        }
+    }
+    for (const json of document.jsonLd) {
+        try {
+            visit(JSON.parse(json));
+        } catch {
+            continue;
+        }
+    }
+    return nodes;
+}
+
+/** @param {Record<string, unknown>} node */
+function typesOf(node) {
+    return [node["@type"]].flat().filter((type) => typeof type === "string");
+}
+
+/**
+ * Whether the node rates the business on its own site. A business node has an address or is an Organization or
+ * LocalBusiness; its more specific types (AutoRepair, Restaurant) are too many to list.
+ * @param {Record<string, unknown>} node
+ */
+function isRatingOfBusiness(node) {
+    /** @param {unknown} value */
+    const isBusiness = (value) =>
+        typeof value === "object" &&
+        value !== null &&
+        ("address" in value || typesOf(/** @type {Record<string, unknown>} */ (value)).some((type) => ["Organization", "LocalBusiness"].includes(type)));
+    const isRating = typesOf(node).some((type) => ["AggregateRating", "Review"].includes(type));
+    return (isBusiness(node) && ("aggregateRating" in node || "review" in node)) || (isRating && isBusiness(node.itemReviewed));
+}
+
+/**
+ * A list of page addresses that stays readable on a large site.
+ * @param {string[]} addresses
+ */
+function someOf(addresses) {
+    if (addresses.length <= 3) return addresses.join(", ");
+    return `${addresses.slice(0, 2).join(", ")} and ${addresses.length - 2} more pages`;
+}
+
+/**
  * The icons a web manifest names must exist, or a phone shows a blank square on the home screen.
  * @param {Site} site
  * @param {Report} report
@@ -434,7 +521,11 @@ async function checkRobotsAndSitemap(site, report) {
         report.error("robots.txt", "is missing; search engines look for it first");
     } else {
         const robots = await readFile(path.join(config.dist, "robots.txt"), "utf8");
+        const blockedBots = blockedSearchBots(robots);
         if (blocksEverything(robots)) report.warning("robots.txt", "tells every search engine to stay away from the whole site");
+        else if (blockedBots.length > 0) {
+            report.error("robots.txt", `blocks ${blockedBots.join(", ")}: search engines and AI assistants need these crawlers to show the site`);
+        }
         const named = sitemapsIn(robots);
         if (named.length === 0) report.warning("robots.txt", "has no Sitemap line, so search engines have to guess where it is");
         for (const address of named) {
@@ -456,6 +547,12 @@ async function checkRobotsAndSitemap(site, report) {
     while (sitemapFiles.length > 0) {
         const file = /** @type {string} */ (sitemapFiles.shift());
         const sitemap = readSitemap(await readFile(path.join(config.dist, file), "utf8"));
+        if (!sitemap.isIndex && isBuildTime(sitemap)) {
+            report.warning(
+                file,
+                `gives every page the lastmod ${sitemap.lastmods[0]}, the time of this build; search engines learn to ignore a lastmod that moves with every build, so give each page the date its content changed`,
+            );
+        }
         for (const location of sitemap.locations) {
             const url = URL.parse(location);
             if (!url || url.origin !== config.site) {
@@ -476,6 +573,18 @@ async function checkRobotsAndSitemap(site, report) {
     for (const page of site.pages.values()) {
         if (page.indexable && !listed.has(page.url)) report.error(page.address, "is missing from the sitemap");
     }
+}
+
+/**
+ * Whether every lastmod in a sitemap is one moment, to the minute, within a day of now: the time the sitemap was
+ * written, not when the pages changed. A date without a time is left alone: every page may have changed on launch day.
+ * @param {{ locations: string[], lastmods: string[] }} sitemap
+ */
+function isBuildTime({ locations, lastmods }) {
+    if (locations.length < 2 || lastmods.length !== locations.length || !lastmods.every((lastmod) => lastmod.includes("T"))) return false;
+    const minutes = new Set(lastmods.map((lastmod) => Math.floor(Date.parse(lastmod) / 60_000)));
+    const [minute] = minutes;
+    return minutes.size === 1 && Math.abs(Date.now() - minute * 60_000) < 24 * 60 * 60_000;
 }
 
 /**

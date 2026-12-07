@@ -230,6 +230,51 @@ describe("images and files", () => {
     });
 });
 
+describe("structured data", () => {
+    /** @param {unknown} data */
+    const jsonLd = (data) => `<script type="application/ld+json">${JSON.stringify(data)}</script>`;
+    const website = jsonLd({
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        name: "Voorbeeld",
+        potentialAction: { "@type": "SearchAction", target: `${SITE}/?s={search_term_string}`, "query-input": "required name=search_term_string" },
+    });
+    const address = { "@type": "PostalAddress", streetAddress: "Hoofdstraat 1", addressLocality: "Landgraaf" };
+
+    test("gets one warning per kind of markup Google no longer shows, however many pages have it", async () => {
+        const faq = jsonLd({ "@context": "https://schema.org", "@type": "FAQPage", mainEntity: [] });
+        const { report } = await checkFiles(
+            goodSite({
+                "index.html": page({ address: "/", head: website, body: '<h1>Welkom</h1><a href="/over">Over ons</a>' }),
+                "over/index.html": page({ address: "/over", head: website + faq, body: '<h1>Over ons</h1><a href="/">Home</a>' }),
+                // Search engines leave the 404 page out, so its markup does not matter.
+                "404.html": page({ address: "/404", head: `<meta name="robots" content="noindex">${website}`, canonical: false }),
+            }),
+        );
+        assertProblem(report, /warning \/, \/over has a SearchAction \(the sitelinks search box\), which Google stopped showing in 2024/);
+        assertProblem(report, /warning \/over has FAQPage markup, which Google stopped showing in May 2026/);
+        assert.equal(report.problems.length, 2);
+    });
+
+    test("gets a warning for review stars about the business itself", async () => {
+        const business = jsonLd({
+            "@context": "https://schema.org",
+            "@graph": [{ "@type": "AutoRepair", name: "Garage", address, aggregateRating: { "@type": "AggregateRating", ratingValue: 4.9, reviewCount: 120 } }],
+        });
+        const { report } = await checkFiles(goodSite({ "index.html": page({ address: "/", head: business, body: '<h1>Welkom</h1><a href="/over">Over ons</a>' }) }));
+        assertProblem(report, /warning \/ has review stars \(AggregateRating or Review\) for the business itself/);
+    });
+
+    test("accepts the business without ratings, and ratings of a product", async () => {
+        const data = jsonLd([
+            { "@context": "https://schema.org", "@type": "AutoRepair", name: "Garage", address },
+            { "@context": "https://schema.org", "@type": "Product", name: "Velgen", aggregateRating: { "@type": "AggregateRating", ratingValue: 4.5, reviewCount: 8 } },
+        ]);
+        const { report } = await checkFiles(goodSite({ "index.html": page({ address: "/", head: data, body: '<h1>Welkom</h1><a href="/over">Over ons</a>' }) }));
+        assert.deepEqual(lines(report), []);
+    });
+});
+
 describe("the site as a whole", () => {
     test("needs a 404 page, robots.txt and a sitemap", async () => {
         const files = goodSite();
@@ -245,6 +290,35 @@ describe("the site as a whole", () => {
     test("gets a warning when robots.txt shuts out every search engine", async () => {
         const { report } = await checkFiles(goodSite({ "robots.txt": `User-agent: *\nDisallow: /\nSitemap: ${SITE}/sitemap.xml\n` }));
         assertProblem(report, /warning robots\.txt tells every search engine to stay away/);
+        // A site that is not open yet blocks every crawler on purpose; that is not also an error per bot.
+        assert.equal(report.errorCount, 0);
+    });
+
+    test("needs robots.txt to let in the search bots, those of AI assistants included", async () => {
+        const robots = `User-agent: *\nAllow: /\n\nUser-agent: OAI-SearchBot\nUser-agent: Claude-SearchBot\nDisallow: /\n\nSitemap: ${SITE}/sitemap.xml\n`;
+        const { report } = await checkFiles(goodSite({ "robots.txt": robots }));
+        assertProblem(report, /error robots\.txt blocks OAI-SearchBot, Claude-SearchBot/);
+    });
+
+    test("lets a client keep the training bots out", async () => {
+        const robots = `User-agent: GPTBot\nUser-agent: ClaudeBot\nDisallow: /\n\nUser-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`;
+        const { report } = await checkFiles(goodSite({ "robots.txt": robots }));
+        assert.deepEqual(lines(report), []);
+    });
+
+    test("gets a warning when every lastmod in the sitemap is the time of this build", async () => {
+        const now = new Date().toISOString();
+        const { report } = await checkFiles(goodSite({ "sitemap.xml": sitemap(["/", "/over"], [now, now]) }));
+        assertProblem(report, /warning sitemap\.xml gives every page the lastmod .+, the time of this build/);
+    });
+
+    test("accepts lastmod dates of real changes, also when every page changed the same day", async () => {
+        const today = new Date().toISOString().slice(0, 10);
+        const sameDay = await checkFiles(goodSite({ "sitemap.xml": sitemap(["/", "/over"], [today, today]) }));
+        assert.deepEqual(lines(sameDay.report), []);
+
+        const old = await checkFiles(goodSite({ "sitemap.xml": sitemap(["/", "/over"], ["2026-03-02T10:15:00+01:00", "2026-03-02T10:15:00+01:00"]) }));
+        assert.deepEqual(lines(old.report), []);
     });
 
     test("with noindex on every page is a preview: one warning, and the pages are still checked", async () => {
