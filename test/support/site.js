@@ -11,18 +11,26 @@ export const SITE = "https://example.nl";
 const folders = [];
 
 /**
- * Builds a site from `files` in a fresh folder and checks it.
+ * Writes a site from `files` to a fresh folder and returns the folder.
  * @param {Record<string, string>} files Relative path to content.
- * @param {Record<string, unknown>} [settings] Config settings besides site and dist.
  */
-export async function checkFiles(files, settings = {}) {
+export async function writeSite(files) {
     const dist = await mkdtemp(path.join(tmpdir(), "site-check-"));
     folders.push(dist);
     for (const [file, content] of Object.entries(files)) {
         await mkdir(path.dirname(path.join(dist, file)), { recursive: true });
         await writeFile(path.join(dist, file), content);
     }
-    return checkBuild(parseConfig({ site: SITE, dist, ...settings }));
+    return dist;
+}
+
+/**
+ * Builds a site from `files` in a fresh folder and checks it.
+ * @param {Record<string, string>} files Relative path to content.
+ * @param {Record<string, unknown>} [settings] Config settings besides site and dist.
+ */
+export async function checkFiles(files, settings = {}) {
+    return checkBuild(parseConfig({ site: SITE, dist: await writeSite(files), ...settings }));
 }
 
 export async function removeFolders() {
@@ -48,9 +56,17 @@ ${head}
 </html>`;
 }
 
-/** @param {string[]} addresses */
-export function sitemap(addresses) {
-    const urls = addresses.map((address) => `<url><loc>${new URL(address, SITE).href}</loc></url>`).join("\n");
+/**
+ * @param {string[]} addresses
+ * @param {string[]} [lastmods] The lastmod of each address, in the same order; none when left out.
+ */
+export function sitemap(addresses, lastmods = []) {
+    const urls = addresses
+        .map((address, index) => {
+            const lastmod = lastmods[index] ? `<lastmod>${lastmods[index]}</lastmod>` : "";
+            return `<url><loc>${new URL(address, SITE).href}</loc>${lastmod}</url>`;
+        })
+        .join("\n");
     return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>`;
 }
 

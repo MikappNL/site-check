@@ -13,7 +13,7 @@ It has no runtime dependencies and needs Node 22.12 or newer.
 ## Add it to a site
 
 ```bash
-npm install --save-dev github:MikappNL/site-check#v0.3.0
+npm install --save-dev github:MikappNL/site-check#v0.4.0
 ```
 
 Put a `site-check.config.json` next to `package.json`:
@@ -48,7 +48,9 @@ Then run it from `package.json`:
 }
 ```
 
-`site-check live https://example.nl` checks any site, also without a config file.
+`site-check live https://example.nl` checks any site, also without a config file. So does
+`site-check build --site https://example.nl --dist build`, with `--trailing-slash` for a site whose addresses end in a
+slash. On the command line these win over the config file.
 
 ## What it checks
 
@@ -75,12 +77,21 @@ The site as a whole has a `404.html`, a `robots.txt` with a `Sitemap` line, and 
 search engines may show (a sitemap index is followed). Every page title is unique, and a web manifest names icons that
 exist.
 
-A site with `noindex` on every page is a preview: that is one warning, and the pages with a canonical link are checked
-as the pages they will be.
+`robots.txt` lets in the crawlers that search engines and AI assistants need to show the site: Googlebot, Bingbot,
+OAI-SearchBot, Claude-SearchBot, PerplexityBot and Applebot. Keeping out training crawlers such as GPTBot and ClaudeBot
+is the client's choice and passes. A sitemap that gives every page the same `lastmod`, to the minute, within a day of
+the build is a warning: that is the build time, not the date the content changed, and search engines learn to ignore it.
+
+Structured data that Google no longer shows (`SearchAction`, `FAQPage`, `HowTo`) and review stars for the business on
+its own site (`AggregateRating` or `Review`) are a warning, once for all pages that have them.
+
+A site with `noindex` on every page, or a `robots.txt` that shuts out every crawler, is a preview: that is one warning,
+and the pages with a canonical link are checked as the pages they will be.
 
 ### The live site
 
-- The home page answers 200, and `robots.txt` answers 200 as text.
+- The home page answers 200, and `robots.txt` answers 200 as text and lets in every search bot the build check names.
+  Here a `robots.txt` that shuts out every crawler is an error, as noindex is.
 - Every page in the sitemap answers 200 without a redirect, with a canonical link to exactly that address and a title
   of its own.
 - No page in the sitemap has noindex, in a robots meta tag or an X-Robots-Tag header. The build only warns about it,

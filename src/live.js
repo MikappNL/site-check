@@ -1,7 +1,7 @@
 // @ts-check
 import { isNoindex, linksWithRel, readDocument } from "./html.js";
 import { Report } from "./report.js";
-import { sitemapsIn } from "./robots.js";
+import { blockedSearchBots, blocksEverything, sitemapsIn } from "./robots.js";
 import { readSitemap } from "./sitemap.js";
 
 /**
@@ -86,7 +86,15 @@ export async function checkLive(config, { fetch = globalThis.fetch } = {}) {
         if (robots.status !== 200) report.error("/robots.txt", `answers ${describe(robots)}, expected 200`);
         else if (!robots.contentType.startsWith("text/plain")) {
             report.error("/robots.txt", `is sent as ${robots.contentType || "an unknown type"} instead of text/plain`);
-        } else sitemaps = sitemapsIn(robots.text);
+        } else {
+            sitemaps = sitemapsIn(robots.text);
+            // The build only warns about this, because a site that is not open yet blocks every crawler on purpose.
+            const blockedBots = blockedSearchBots(robots.text);
+            if (blocksEverything(robots.text)) report.error("/robots.txt", "tells every search engine to stay away from the whole site");
+            else if (blockedBots.length > 0) {
+                report.error("/robots.txt", `blocks ${blockedBots.join(", ")}: search engines and AI assistants need these crawlers to show the site`);
+            }
+        }
     });
 
     const pages = await listedPages(sitemaps.length > 0 ? sitemaps : [`${config.site}/sitemap.xml`]);
